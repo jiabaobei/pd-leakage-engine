@@ -36,7 +36,8 @@ def classify_leak_type(
     if not math.isnan(q) and baseline.ready(reading.meter_id):
         zs = baseline.zscores(reading.meter_id, features)
         z_q = zs.get("reactive_power", 0.0)
-        q_mean = baseline._data[reading.meter_id]["reactive_power"].mean
+        q_stat = baseline.get_stat(reading.meter_id, "reactive_power")
+        q_mean = q_stat.mean if q_stat is not None else float("nan")
         # Q 显著下降（更容性 / 变负）→ 容性绝缘受潮
         if z_q <= -zscore_threshold and q < q_mean:
             return "容性绝缘受潮"

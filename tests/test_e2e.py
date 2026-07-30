@@ -12,7 +12,7 @@ from leakage_engine.data.synthetic import (
     inject_capacitive_leakage,
     generate_station_dataset,
 )
-from leakage_engine.schemas import ExportRequest
+from leakage_engine.schemas import ExportRequest, MeterReading
 from leakage_engine.output.sms import SMSComposer
 
 
@@ -108,3 +108,24 @@ def test_sms_compose():
     alert = eng.analyze_single(rd2)
     sms = SMSComposer.compose_realtime_t3(alert)
     assert "高危" in sms and "300" in sms
+
+
+def test_e2e_nan_pf_baseline_no_false_alert():
+    """回归（审查问题1）：户表不报 pf（基线 pf=NaN）但 ready 因 active_power
+    达标时，Tier1b 反演应安全回退，绝不生成虚假告警或把 NaN 误判为最高危 T3。"""
+    eng = _eng()
+    # 学习期只投喂 active_power（power_factor 始终为 None → pf 基线 NaN）
+    for i in range(50):
+        rd = MeterReading(
+            meter_id="HX", timestamp=datetime(2026, 1, 1, 0, 0, i),
+            voltage=220.0, active_power=935.0, station_id="S1", line_10kv="L1",
+        )
+        eng.update_baseline(rd)
+    # 实时读数无零线（走 Tier1b）且带了 pf，但基线 pf 缺失
+    rd2 = MeterReading(
+        meter_id="HX", timestamp=datetime(2026, 1, 1, 0, 1, 0),
+        voltage=220.0, active_power=1001.0, power_factor=0.9,
+        station_id="S1", line_10kv="L1",
+    )
+    alert = eng.analyze_single(rd2)
+    assert alert is None, "pf 基线缺失时应安全跳过，绝不生成虚假告警/虚报 T3"

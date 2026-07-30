@@ -53,7 +53,7 @@ def detect_anomaly(
         max_z = max(abs(z_pf), abs(z_q))
 
         pf_meas = features.get("power_factor", float("nan"))
-        pf_stat = baseline._data[reading.meter_id].get("power_factor")
+        pf_stat = baseline.get_stat(reading.meter_id, "power_factor")
         pf_mean = pf_stat.mean if pf_stat is not None else float("nan")
         # pf 高于基线（向 1.0 抬升）= 阻性漏电嫌疑
         if z_pf >= zscore_threshold and not math.isnan(pf_meas) and pf_meas > pf_mean:

@@ -7,9 +7,13 @@ leakage_engine.engine
 """
 from __future__ import annotations
 
+import logging
+import math
 from typing import Dict, List, Optional
 
 from .schemas import LeakageAlert, MeterReading
+
+logger = logging.getLogger(__name__)
 from .config import EngineConfig, load_config
 from .core import estimator
 from .core.features import single_meter_features
@@ -32,6 +36,7 @@ class Engine:
         self.storage = storage or SQLiteStore(self.cfg.storage.dsn)
         self.baseline = BaselineLearner(min_samples=self.cfg.baseline_min_samples)
         self.fingerprint = FingerprintStore()
+        self._last_power: Dict[str, float] = {}  # 上一拍有功，用于计算暂态跳变
 
     # ------------------------------------------------------------------
     # 基线学习（喂正常数据，建立逐户正常态）
@@ -39,9 +44,15 @@ class Engine:
     def update_baseline(self, r: MeterReading) -> None:
         feats = single_meter_features(r)
         self.baseline.update(r.meter_id, feats)
+        # 暂态跳变：相邻拍有功功率跳变幅度，作为「无暂态」判别输入，
+        # 让数据指纹的暂态检测真正工作（问题4修复）。
+        p = r.active_power or 0.0
+        last = self._last_power.get(r.meter_id)
+        transient = abs(p - last) if last is not None else 0.0
+        self._last_power[r.meter_id] = p
         self.fingerprint.learn(
-            r.meter_id, r.active_power or 0.0, r.power_factor or 1.0,
-            feats.get("thd", 0.0) or 0.0,
+            r.meter_id, p, r.power_factor or 1.0,
+            feats.get("thd", 0.0) or 0.0, transient=transient,
         )
 
     # ------------------------------------------------------------------
@@ -73,11 +84,12 @@ class Engine:
         score, rules, max_z = detect_anomaly(
             r, feats, self.baseline, self.cfg.zscore_threshold
         )
-        if score < 0.3:
+        if score < self.cfg.alert_score_threshold:
             self.storage.save_aggregated(r, None, None, None, None)
             return None
         method, i_leak = self._estimate(r, feats, rules)
-        if i_leak <= 0:
+        # NaN 防御：基线缺失等异常不应产生告警，更不可虚报最高危 T3（问题1）。
+        if i_leak <= 0 or math.isnan(i_leak):
             self.storage.save_aggregated(r, None, None, None, None)
             return None
         tier = estimator.classify_leakage(i_leak, self.cfg.thresholds)
@@ -98,6 +110,9 @@ class Engine:
         )
         self.storage.save_aggregated(r, alert.leakage_ma, tier, method, leak_type)
         self.storage.save_alert(alert)
+        logger.info("漏电告警 %s | 户表=%s 台区=%s tier=%s %.0fmA 类型=%s 置信=%.2f",
+                    alert.alert_id, r.meter_id, r.station_id, tier,
+                    alert.leakage_ma, leak_type, conf)
         return alert
 
     def _estimate(self, r, feats, rules=()):
@@ -109,11 +124,18 @@ class Engine:
                 u_v=r.voltage or self.cfg.nominal_voltage,
             )
         # Tier1b：无零线电流，pf 抬升 / Q 漂移反演
-        stat = self.baseline._data[r.meter_id]
-        pf_mean = stat["power_factor"].mean
-        p_mean = stat["active_power"].mean
+        # 通过 get_stat 安全读取基线（不再直接访问私有 _data，问题9）；
+        # 任一关键基线缺失(NaN)即安全回退，避免 NaN 传播后被误分级为 T3（问题1）。
+        pf_stat = self.baseline.get_stat(r.meter_id, "power_factor")
+        p_stat = self.baseline.get_stat(r.meter_id, "active_power")
+        q_stat = self.baseline.get_stat(r.meter_id, "reactive_power")
+        pf_mean = pf_stat.mean if pf_stat is not None else float("nan")
+        p_mean = p_stat.mean if p_stat is not None else float("nan")
+        q_base = q_stat.mean if q_stat is not None else float("nan")
+        if math.isnan(pf_mean) or math.isnan(p_mean) or math.isnan(q_base):
+            # 基线不足：无法可靠反演，安全返回零（不告警），交由学习期继续累积。
+            return "tier1b_r", 0.0
         u = r.voltage or self.cfg.nominal_voltage
-        q_base = stat["reactive_power"].mean
         # 路由优先级：Q 容性漂移是「容性绝缘受潮」的特异性信号；
         # 容性漂移发生时 pf 也会连带变化，此时 pf 反演公式的
         # 「无功不变」前提被破坏、会给出虚高值，故先判容性。
@@ -122,7 +144,7 @@ class Engine:
                 q_base, r.reactive_power, u
             ) or 0.0
             return "tier1b_c", i_c
-        i_load = (p_mean / (u * pf_mean)) if (pf_mean and p_mean > 0) else (r.i_phase or 0.0)
+        i_load = (p_mean / (u * pf_mean)) if (not math.isnan(pf_mean) and p_mean > 0) else (r.i_phase or 0.0)
         i_r = estimator.estimate_residual_from_pf_perturbation(
             i_load, pf_mean, r.power_factor or pf_mean
         ) or 0.0
@@ -141,6 +163,12 @@ class Engine:
         i_leak = estimator.estimate_residual_from_reconciliation(
             p_total, p_sum, ratio, master.voltage or self.cfg.nominal_voltage
         )
+        # 不论是否告警，均落盘台区总表聚合，供管理端导出历史（问题6修复）。
+        agg_tier = estimator.classify_leakage(i_leak, self.cfg.thresholds) if i_leak > 0 else None
+        self.storage.save_aggregated(
+            master, round(i_leak * 1000, 1) if i_leak > 0 else None,
+            agg_tier, "tier2", "线路侧漏电",
+        )
         if i_leak <= 0:
             return None
         tier = estimator.classify_leakage(i_leak, self.cfg.thresholds)
@@ -158,6 +186,8 @@ class Engine:
             suggestion=self._suggest(tier),
         )
         self.storage.save_alert(alert)
+        logger.info("台区对账告警 %s | 台区=%s 线路=%s tier=%s %.0fmA",
+                    alert.alert_id, master.station_id, master.line_10kv, tier, alert.leakage_ma)
         return alert
 
     # ------------------------------------------------------------------

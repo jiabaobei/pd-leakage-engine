@@ -53,6 +53,10 @@ class ThresholdConfig:
         采用严格边界（<100→T1，[100,300)→T2，>=300→T3），
         与用户定义一致；浮点边界毛刺由上游估算精度自然吸收。
         """
+        if math.isnan(leakage_ma):
+            # 上游应已拦截 NaN；此处作为最后防线，绝不虚报最高危 T3
+            # —— 降级为最低危 T1，交由运维核查而非误派高危工单。
+            return "T1"
         if leakage_ma < self.t1_max_ma - self._EPS_MA:
             return "T1"
         if leakage_ma < self.t2_max_ma - self._EPS_MA:

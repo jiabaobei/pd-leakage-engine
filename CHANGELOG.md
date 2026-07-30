@@ -1,5 +1,29 @@
 # 发布说明 / Changelog
 
+## v0.1.1 (2026-07-30) — 代码审查安全/健壮性修复
+
+针对首版代码审查发现的 15 项问题全部修复并验证（15 项单测 + 端到端全绿，新增 NaN 安全回退回归测试）：
+
+**🔴 严重 Bug**
+- 修复 `NaN` 引发虚假 T3 高危告警：`_estimate` Tier1b 路径对缺失基线（pf/P/Q 为 NaN）安全回退；`analyze_single` 拦截 NaN；`classify` 增加最后防线（NaN→T1，绝不虚报 T3）
+- 修复 `/export` 临时文件泄漏：改用 `BackgroundTasks` 在响应后清理，杜绝磁盘耗尽
+- 修复 SQLite 线程安全：`check_same_thread=False` 下增加 `threading.Lock`，读写全部串行化
+
+**🟡 中等改进**
+- 数据指纹「暂态检测」真正生效：`update_baseline` 计算功率跳变幅度传入指纹学习
+- 修正三相零序电流计算：去掉误加的零线电流（零序是三相矢量和）
+- 补全 Tier2 台区对账聚合数据落盘，管理端可导出台区总表历史
+- `/export` 时间参数非法格式返回 400（不再 500）
+- 新增 `pyproject.toml`，支持 `pip install -e .`
+
+**🟢 规范清理**
+- 新增 `BaselineLearner.get_stat()` 封装，消除对私有 `_data` 的直接访问
+- `api/app.py` 改用绝对导入 + 保留 `sys.path` 兼容回退
+- 硬编码阈值（指纹 plausible 区间、告警 score 阈值）移入 `EngineConfig` 可配置
+- 修正 `/localize` 注释（实际为 POST）
+- 关键路径补充 `logging` 日志
+- 新增可选 Bearer Token 认证（`config.api_token` 或环境变量 `API_TOKEN`，内网可信场景默认放行）
+
 ## v0.1.0 (2026-07-29) — 首版
 
 ### 项目简介

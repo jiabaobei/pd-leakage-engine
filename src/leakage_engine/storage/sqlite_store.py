@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 from datetime import datetime, timedelta
 from typing import List, Optional
 
@@ -76,38 +77,43 @@ class SQLiteStore(StorageAdapter):
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.executescript(_DDL)
         self.conn.commit()
+        # SQLite 连接对象非线程安全；FastAPI 多协程并发下必须串行化所有访问。
+        self._lock = threading.Lock()
 
     def save_aggregated(self, reading, leakage_ma, tier, method, leak_type):
-        self.conn.execute(
-            """INSERT INTO agg
-               (meter_id, ts_bucket, voltage, i_phase, i_neutral, active_power,
-                reactive_power, power_factor, i_residual, station_id, line_10kv,
-                leakage_ma, tier, method, leak_type)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (
-                reading.meter_id, _bucket(reading.timestamp), reading.voltage,
-                reading.i_phase, reading.i_neutral, reading.active_power,
-                reading.reactive_power, reading.power_factor, reading.i_residual,
-                reading.station_id, reading.line_10kv,
-                leakage_ma, tier, method, leak_type,
-            ),
-        )
-        self.conn.commit()
+        with self._lock:
+            self.conn.execute(
+                """INSERT INTO agg
+                   (meter_id, ts_bucket, voltage, i_phase, i_neutral, active_power,
+                    reactive_power, power_factor, i_residual, station_id, line_10kv,
+                    leakage_ma, tier, method, leak_type)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    reading.meter_id, _bucket(reading.timestamp), reading.voltage,
+                    reading.i_phase, reading.i_neutral, reading.active_power,
+                    reading.reactive_power, reading.power_factor, reading.i_residual,
+                    reading.station_id, reading.line_10kv,
+                    leakage_ma, tier, method, leak_type,
+                ),
+            )
+            # 每写必提交以保证持久性（生产环境可改为批量事务提升吞吐）。
+            self.conn.commit()
 
     def save_alert(self, alert: LeakageAlert):
-        self.conn.execute(
-            """INSERT OR REPLACE INTO alerts
-               (alert_id, meter_id, station_id, line_10kv, timestamp, tier,
-                leakage_ma, method, leak_type, confidence, evidence, suggestion)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (
-                alert.alert_id, alert.meter_id, alert.station_id, alert.line_10kv,
-                alert.timestamp.isoformat(), alert.tier, alert.leakage_ma,
-                alert.method, alert.leak_type, alert.confidence,
-                str(alert.evidence), alert.suggestion,
-            ),
-        )
-        self.conn.commit()
+        with self._lock:
+            self.conn.execute(
+                """INSERT OR REPLACE INTO alerts
+                   (alert_id, meter_id, station_id, line_10kv, timestamp, tier,
+                    leakage_ma, method, leak_type, confidence, evidence, suggestion)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    alert.alert_id, alert.meter_id, alert.station_id, alert.line_10kv,
+                    alert.timestamp.isoformat(), alert.tier, alert.leakage_ma,
+                    alert.method, alert.leak_type, alert.confidence,
+                    str(alert.evidence), alert.suggestion,
+                ),
+            )
+            self.conn.commit()
 
     def query_export(self, req: ExportRequest) -> List[dict]:
         sql = "SELECT meter_id, ts_bucket, line_10kv, station_id, voltage, i_phase, i_neutral, active_power, reactive_power, power_factor, i_residual, leakage_ma, tier, method, leak_type FROM agg WHERE 1=1"
@@ -125,12 +131,14 @@ class SQLiteStore(StorageAdapter):
         if req.only_alerts:
             sql += " AND tier IS NOT NULL"
         sql += " ORDER BY ts_bucket"
-        cur = self.conn.execute(sql, params)
-        cols = [d[0] for d in cur.description]
-        return [dict(zip(cols, row)) for row in cur.fetchall()]
+        with self._lock:
+            cur = self.conn.execute(sql, params)
+            cols = [d[0] for d in cur.description]
+            return [dict(zip(cols, row)) for row in cur.fetchall()]
 
     def purge_expired(self, retention_days: int) -> int:
-        cutoff = (datetime.now() - timedelta(days=retention_days)).isoformat()
-        cur = self.conn.execute("DELETE FROM agg WHERE ts_bucket < ?", (cutoff,))
-        self.conn.commit()
-        return cur.rowcount
+        with self._lock:
+            cutoff = (datetime.now() - timedelta(days=retention_days)).isoformat()
+            cur = self.conn.execute("DELETE FROM agg WHERE ts_bucket < ?", (cutoff,))
+            self.conn.commit()
+            return cur.rowcount

@@ -34,9 +34,10 @@ def single_meter_features(r: MeterReading) -> Dict[str, float]:
         feats["phase_neutral_diff"] = abs(r.i_phase - r.i_neutral)
     else:
         feats["phase_neutral_diff"] = float("nan")
-    # 三相零序近似（矢量：取各相幅值带符号相加，缺相以0计）
+    # 三相零序电流（矢量）：I0 ≈ |Ia + Ib + Ic|（取幅值和近似，缺相则无定义）。
+    # 注意：零序是三相电流之矢量和，与零线电流无关，故不加入 i_neutral。
     if r.i_phase is not None and r.i_b is not None and r.i_c is not None:
-        feats["zero_sequence"] = abs(r.i_phase + r.i_b + r.i_c + (r.i_neutral or 0.0))
+        feats["zero_sequence"] = abs(r.i_phase + r.i_b + r.i_c)
     else:
         feats["zero_sequence"] = float("nan")
     feats["active_power"] = r.active_power if r.active_power is not None else float("nan")

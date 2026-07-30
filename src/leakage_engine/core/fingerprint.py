@@ -74,6 +74,7 @@ def match_leakage_signature(
     voltage: float,
     deviation: float,
     transient: float = 0.0,
+    plausible_range: Tuple[float, float] = (0.03, 0.30),
 ) -> Tuple[bool, float]:
     """
     判断当前突变是否匹配「漏电签名」而非「新开电器」。
@@ -89,7 +90,7 @@ def match_leakage_signature(
         return False, 0.0
     no_transient = transient < fp.transient_mean * 0.3 + 1e-6
     no_new_harmonic = thd <= fp.thd_mean * 1.2
-    plausible = 0.03 <= i_leak <= 0.30  # 30~300mA
+    plausible = plausible_range[0] <= i_leak <= plausible_range[1]  # 默认 30~300mA
     if deviation > 0.1 and no_transient and no_new_harmonic and plausible:
         return True, i_leak
     return False, i_leak

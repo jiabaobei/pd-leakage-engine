@@ -82,6 +82,16 @@ class BaselineLearner:
                 return True
         return False
 
+    def get_stat(self, meter_id: str, metric: str) -> Optional["MetricStat"]:
+        """安全读取某指标统计（封装私有 _data，避免外部直接访问）。
+
+        指标名见 _METRICS；查询不存在的户表或指标返回 None。
+        """
+        store = self._data.get(meter_id)
+        if store is None:
+            return None
+        return store.get(metric)
+
     def zscores(self, meter_id: str, features: Dict[str, float]) -> Dict[str, float]:
         out = {}
         store = self._data[meter_id]

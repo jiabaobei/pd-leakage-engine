@@ -39,6 +39,10 @@ class EngineConfig:
     zscore_threshold: float = 4.0           # 异常检测 z 分数阈值
     localization_rho: float = 0.7          # 相关性定位阈值
     nominal_voltage: float = 220.0         # 标称相电压(V)
+    alert_score_threshold: float = 0.3     # 判定为漏电告警的最低异常分(0~1)
+    fingerprint_plausible_min_a: float = 0.03  # 漏电指纹等效漏电下限(A)≈30mA
+    fingerprint_plausible_max_a: float = 0.30  # 漏电指纹等效漏电上限(A)≈300mA
+    api_token: Optional[str] = None        # 内网 REST 接口 Bearer Token；置空=不鉴权
     storage: StorageConfig = field(default_factory=StorageConfig)
     output: OutputConfig = field(default_factory=OutputConfig)
 
