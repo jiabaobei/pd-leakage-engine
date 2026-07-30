@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pd-leakage-monitor"
-version = "0.1.0"
+version = "0.1.1"
 description = "基于用电信息采集(AMI)数据的配电网低压漏电 AI 监测引擎：三层检测(Tier1a/1b/2/3)、分级告警、误报抑制、FastAPI 秒级接入。"
 readme = "README.md"
 requires-python = ">=3.9"
